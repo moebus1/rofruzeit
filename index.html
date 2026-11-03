@@ -1675,21 +1675,49 @@ async function renderReports(){
 
 // ── USERS PAGE ───────────────────────────────────────────────────────────────
 async function renderUsers(){
-  const [profRes, vacRes] = await Promise.all([
+  const curYear=new Date().getFullYear();
+  const nextYear=curYear+1;
+  const [profRes, vacRes, allowRes] = await Promise.all([
     sb.from('profiles').select('*'),
-    sb.from('vacation_requests').select('*').eq('status','approved')
+    sb.from('vacation_requests').select('*').eq('status','approved'),
+    sb.from('vacation_allowances').select('*')
   ]);
   const profiles=profRes.data||[];
   const employees=profiles.filter(p=>p.role==='employee');
   const planners=profiles.filter(p=>p.role==='planner');
-  // Count used vacation days per employee (current year)
-  const curYear=new Date().getFullYear();
-  const vacMap={};
-  (vacRes.data||[]).forEach(function(v){
-    if(new Date(v.date_from).getFullYear()===curYear){
-      vacMap[v.employee_id]=(vacMap[v.employee_id]||0)+v.days;
-    }
+
+  // vacation_allowances lookup: { employee_id: { year: days } }
+  const allowMap={};
+  (allowRes.data||[]).forEach(function(a){
+    if(!allowMap[a.employee_id]) allowMap[a.employee_id]={};
+    allowMap[a.employee_id][a.year]=a.days;
   });
+
+  // Helper: get allowance for employee+year (fallback: profile.vacation_days_per_year)
+  function getAllowance(u, year){
+    if(allowMap[u.id] && allowMap[u.id][year]!=null) return allowMap[u.id][year];
+    return u.vacation_days_per_year||0;
+  }
+
+  // Count used vacation days per employee per year (only type!=='sick')
+  const vacMapY={};
+  (vacRes.data||[]).forEach(function(v){
+    if(v.type==='sick') return;
+    const y=new Date(v.date_from).getFullYear();
+    if(!vacMapY[v.employee_id]) vacMapY[v.employee_id]={};
+    vacMapY[v.employee_id][y]=(vacMapY[v.employee_id][y]||0)+v.days;
+  });
+
+  // 24.12 + 31.12 each = 0.5 Urlaubstag (= 1 Tag/Jahr) auto-deducted
+  function xmasDeduction(u, year){
+    if(!getAllowance(u,year)) return 0;
+    return 1; // 0.5 (24.12) + 0.5 (31.12)
+  }
+
+  function getUsed(u, year){
+    const fromRequests=(vacMapY[u.id]&&vacMapY[u.id][year])||0;
+    return fromRequests + xmasDeduction(u, year);
+  }
 
   document.getElementById('page-content').innerHTML=`
     <div class="page-header">
@@ -1700,31 +1728,38 @@ async function renderUsers(){
     </div>
     <div class="card" style="background:var(--a50);border:1px solid #fed7aa">
       <div style="font-size:13px;color:#92400e">
-        ℹ️ <strong>Neue Mitarbeiter anlegen:</strong> Erstelle Accounts direkt im Supabase-Dashboard unter <strong>Authentication → Users → Invite user</strong>. 
+        ℹ️ <strong>Neue Mitarbeiter anlegen:</strong> Erstelle Accounts direkt im Supabase-Dashboard unter <strong>Authentication → Users → Invite user</strong>.
         Anschließend trage die UUID des neuen Nutzers in die <code>profiles</code>-Tabelle ein.
       </div>
     </div>
     <div class="card">
       <div class="card-title">👷 Mitarbeiter (${employees.length})</div>
-      <table><thead><tr><th>Name</th><th>Abteilung</th><th>Typ</th><th>Wo-Std.</th><th>Urlaub/Jahr</th><th>Genommen</th><th>Rest</th><th></th></tr></thead><tbody>
+      <div style="overflow-x:auto">
+      <table><thead><tr><th>Name</th><th>Abt.</th><th>Typ</th><th>Wo-Std.</th><th>Anspruch ${curYear}</th><th>Rest ${curYear}</th><th>Anspruch ${nextYear}</th><th>Rest ${nextYear}</th><th></th></tr></thead><tbody>
       ${employees.map(u=>{
-        const used=vacMap[u.id]||0;
-        const total=u.vacation_days_per_year||0;
-        const rest=total-used;
+        const total0=getAllowance(u,curYear);
+        const used0=getUsed(u,curYear);
+        const rest0=Math.round((total0-used0)*100)/100;
+        const total1=getAllowance(u,nextYear);
+        const used1=getUsed(u,nextYear);
+        const rest1=Math.round((total1-used1)*100)/100;
         return '<tr>'
           +'<td><strong>'+u.name+'</strong></td>'
           +'<td>'+(u.department||'—')+'</td>'
           +'<td>'+(u.employee_type==='account'?'<span class="badge badge-green">Zeitkonto</span>':'<span class="badge badge-slate">Minijob</span>')+'</td>'
           +'<td class="text-mono">'+(u.employee_type==='account'?(u.weekly_hours||0)+' h':'—')+'</td>'
-          +'<td class="text-mono">'+total+' Tage</td>'
-          +'<td class="text-mono">'+used+' Tage</td>'
-          +'<td class="text-mono" style="font-weight:600;color:'+(rest>5?'var(--g600)':rest>0?'var(--a600)':'var(--r600)')+'">'+rest+' Tage</td>'
+          +'<td class="text-mono">'+total0+' T <button class="btn-sm btn-outline" style="font-size:10px;padding:2px 5px;margin-left:2px" onclick="openSetAllowance(\''+u.id+'\',\''+u.name.replace(/'/g,'&#39;').replace(/"/g,'&quot;')+'\',' +curYear+','+total0+')">✏️</button></td>'
+          +'<td class="text-mono" style="font-weight:600;color:'+(rest0>5?'var(--g600)':rest0>0?'var(--a600)':'var(--r600)')+'">'+rest0+' T</td>'
+          +'<td class="text-mono">'+total1+' T <button class="btn-sm btn-outline" style="font-size:10px;padding:2px 5px;margin-left:2px" onclick="openSetAllowance(\''+u.id+'\',\''+u.name.replace(/'/g,'&#39;').replace(/"/g,'&quot;')+'\',' +nextYear+','+total1+')">✏️</button></td>'
+          +'<td class="text-mono" style="font-weight:600;color:'+(rest1>5?'var(--g600)':rest1>0?'var(--a600)':'var(--r600)')+'">'+rest1+' T</td>'
           +'<td><button class="btn-sm btn-outline" style="font-size:12px"'
           +' data-id="'+u.id+'" data-name="'+u.name.replace(/"/g,'&quot;')+'" data-dept="'+(u.department||'')+'" data-type="'+(u.employee_type||'minijob')+'" data-wh="'+(u.weekly_hours||0)+'" data-vac="'+(u.vacation_days_per_year||0)+'" data-avg="'+(u.avg_work_days_per_week||5)+'"'
-          +' onclick="openEditEmployee(this.dataset.id,this.dataset.name,this.dataset.dept,this.dataset.type,parseFloat(this.dataset.wh),parseInt(this.dataset.vac),parseFloat(this.dataset.avg))">✏️</button></td>'
+          +' onclick="openEditEmployee(this.dataset.id,this.dataset.name,this.dataset.dept,this.dataset.type,parseFloat(this.dataset.wh),parseInt(this.dataset.vac),parseFloat(this.dataset.avg))">⚙️</button></td>'
           +'</tr>';
       }).join('')}
       </tbody></table>
+      </div>
+      <div style="font-size:11px;color:var(--s400);margin-top:8px">* 24.12. und 31.12. werden automatisch als je 0,5 Urlaubstag angerechnet (= 1 Tag/Jahr). ✏️ = Urlaubsanspruch für dieses Jahr anpassen</div>
     </div>
     <div class="card">
       <div class="card-title">📊 Planer & Admins (${planners.length+profiles.filter(p=>p.role==='admin').length})</div>
@@ -1739,16 +1774,21 @@ async function renderUsers(){
 
 // ── VACATION EMPLOYEE ────────────────────────────────────────────────────────
 async function renderVacationEmployee(){
-  const [vacRes, profileRes] = await Promise.all([
+  const curYear=new Date().getFullYear();
+  const [vacRes, profileRes, allowRes] = await Promise.all([
     sb.from('vacation_requests').select('*').eq('employee_id',currentUser.id).order('created_at',{ascending:false}),
-    sb.from('profiles').select('vacation_days_per_year').eq('id',currentUser.id).maybeSingle()
+    sb.from('profiles').select('vacation_days_per_year').eq('id',currentUser.id).maybeSingle(),
+    sb.from('vacation_allowances').select('*').eq('employee_id',currentUser.id).eq('year',curYear).maybeSingle()
   ]);
   const requests = vacRes.data||[];
-  const totalDays = profileRes.data?.vacation_days_per_year||0;
+  const fallbackDays = profileRes.data?.vacation_days_per_year||0;
+  const totalDays = (allowRes.data?.days!=null) ? allowRes.data.days : fallbackDays;
   const vacOnly = requests.filter(r=>r.status==='approved' && r.type!=='sick');
   const sickOnly = requests.filter(r=>r.status==='approved' && r.type==='sick');
-  const usedDays = vacOnly.reduce((a,r)=>a+r.days,0);
-  const remaining = totalDays - usedDays;
+  // 24.12 + 31.12 auto-deduction (0.5 each = 1 day total, if employee has any vacation days)
+  const xmasDeduct = totalDays > 0 ? 1 : 0;
+  const usedDays = Math.round((vacOnly.reduce((a,r)=>a+r.days,0) + xmasDeduct)*100)/100;
+  const remaining = Math.round((totalDays - usedDays)*100)/100;
 
   const statusBadge=(s)=>s==='approved'?'<span class="badge badge-green">✓ Genehmigt</span>':s==='rejected'?'<span class="badge badge-red">✗ Abgelehnt</span>':'<span class="badge badge-amber">⏳ Ausstehend</span>';
 
@@ -1763,8 +1803,8 @@ async function renderVacationEmployee(){
       </div>
     </div>
     <div class="stat-grid">
-      <div class="stat-card"><div class="stat-label">Jahresurlaub</div><div class="stat-value">${totalDays}</div><div class="stat-sub">Tage gesamt</div></div>
-      <div class="stat-card"><div class="stat-label">🏖️ Urlaub genommen</div><div class="stat-value">${usedDays}</div><div class="stat-sub">Tage verbraucht</div></div>
+      <div class="stat-card"><div class="stat-label">Jahresurlaub ${curYear}</div><div class="stat-value">${totalDays}</div><div class="stat-sub">Tage Anspruch</div></div>
+      <div class="stat-card"><div class="stat-label">🏖️ Urlaub genommen</div><div class="stat-value">${usedDays}</div><div class="stat-sub">inkl. 24.12. & 31.12.</div></div>
       <div class="stat-card"><div class="stat-label">Urlaub verbleibend</div><div class="stat-value" style="color:${remaining>5?'var(--g600)':remaining>0?'var(--a600)':'var(--r600)'}">${remaining}</div><div class="stat-sub">Tage übrig</div></div>
       ${totalSickDays>0?`<div class="stat-card"><div class="stat-label">🤒 Krankheitstage</div><div class="stat-value" style="color:#b45309">${totalSickDays}</div><div class="stat-sub">Tage gesamt</div></div>`:''}
     </div>
@@ -3056,6 +3096,29 @@ function openEditEmployee(id,name,dept,type,weekly,vacation,avgdays){
     const vac2=parseInt(document.getElementById('ee-vacation').value)||0;
     const avg2=parseFloat(document.getElementById('ee-avgdays')?.value)||5;
     await sb.from('profiles').update({name:name2,department:dept2,employee_type:type2,weekly_hours:weekly2,vacation_days_per_year:vac2,avg_work_days_per_week:avg2}).eq('id',empId);
+    closeModal(); renderUsers();
+  };
+}
+
+// ── SET VACATION ALLOWANCE PER YEAR ─────────────────────────────────────────
+async function openSetAllowance(empId, empName, year, currentDays){
+  document.getElementById('modal-container').innerHTML=
+    '<div class="modal-bg" onclick="if(event.target===this)closeModal()">'
+    +'<div class="modal">'
+    +'<div class="modal-title">📅 Urlaubsanspruch anpassen</div>'
+    +'<div style="font-size:13px;color:var(--s600);margin-bottom:16px"><strong>'+empName+'</strong> — Jahr <strong>'+year+'</strong></div>'
+    +'<div class="form-group"><label class="form-label">Urlaubstage '+year+'</label>'
+    +'<input class="form-input" type="number" step="0.5" id="sa-days" value="'+currentDays+'" min="0"></div>'
+    +'<div style="font-size:11px;color:var(--s400);margin-top:-8px;margin-bottom:12px">Hinweis: 24.12. und 31.12. werden zusätzlich automatisch mit je 0,5 Tagen abgezogen.</div>'
+    +'<div class="modal-footer">'
+    +'<button class="btn-sm btn-outline" onclick="closeModal()">Abbrechen</button>'
+    +'<button class="btn-sm btn-green" onclick="saveAllowance(\''+empId+'\','+year+')">Speichern</button>'
+    +'</div></div></div>';
+  window.saveAllowance=async function(eId, yr){
+    const days=parseFloat(document.getElementById('sa-days').value);
+    if(isNaN(days)||days<0){ alert('Bitte gültige Zahl eingeben.'); return; }
+    const {error}=await sb.from('vacation_allowances').upsert({employee_id:eId, year:yr, days:days},{onConflict:'employee_id,year'});
+    if(error){ alert('Fehler: '+error.message); return; }
     closeModal(); renderUsers();
   };
 }
