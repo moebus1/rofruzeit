@@ -3203,12 +3203,11 @@ async function handleQRStamp(){
   window.history.replaceState({},'',window.location.pathname);
   if(!currentUser||!currentProfile||currentProfile.role!=='employee') return;
 
-  // Token-Prüfung: stamp-Parameter mit gespeichertem Token vergleichen
+  // Token-Prüfung: stamp-Parameter muss exakt mit gespeichertem Token übereinstimmen
   try{
     const {data:tk}=await sb.from('app_settings').select('value').eq('key','qr_token').maybeSingle();
     const validToken=tk&&tk.value;
-    // Altes Format: stamp=1 (kein Token-Schutz, rückwärtskompatibel nur wenn kein Token gesetzt)
-    if(validToken && stampParam!==validToken){
+    if(!validToken || stampParam!==validToken){
       document.getElementById('page-content').innerHTML=
         '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:80vh;text-align:center;padding:24px">'
         +'<div style="font-size:80px;margin-bottom:16px">🚫</div>'
@@ -3217,11 +3216,19 @@ async function handleQRStamp(){
         +'Dieser QR-Code ist nicht mehr gültig.<br><br>'
         +'Bitte den aktuellen QR-Code am Eingang scannen.'
         +'</div></div>';
-      navigateTo('dashboard');
       return;
     }
   }catch(e){
-    // Bei Fehler: Token-Prüfung überspringen (fail open – Stempeln erlaubt)
+    // Bei DB-Fehler: Stempeln blockieren (fail closed – kein Token = kein Stempeln)
+    document.getElementById('page-content').innerHTML=
+      '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:80vh;text-align:center;padding:24px">'
+      +'<div style="font-size:80px;margin-bottom:16px">⚠️</div>'
+      +'<div style="font-size:22px;font-weight:700;color:var(--a600);margin-bottom:8px">Verbindungsfehler</div>'
+      +'<div style="font-size:15px;color:var(--s500);max-width:280px;line-height:1.5">'
+      +'QR-Code konnte nicht geprüft werden.<br><br>'
+      +'Bitte erneut scannen.'
+      +'</div></div>';
+    return;
   }
   // Check stamp time window – fetch from settings or use default 05:00-22:00
   const now=new Date();
