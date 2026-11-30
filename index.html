@@ -1783,8 +1783,8 @@ async function renderVacationEmployee(){
   const requests = vacRes.data||[];
   const fallbackDays = profileRes.data?.vacation_days_per_year||0;
   const totalDays = (allowRes.data?.days!=null) ? allowRes.data.days : fallbackDays;
-  const vacOnly = requests.filter(r=>r.status==='approved' && r.type!=='sick');
-  const sickOnly = requests.filter(r=>r.status==='approved' && r.type==='sick');
+  const vacOnly = requests.filter(r=>r.status==='approved' && r.type!=='sick' && new Date(r.date_from).getFullYear()===curYear);
+  const sickOnly = requests.filter(r=>r.status==='approved' && r.type==='sick' && new Date(r.date_from).getFullYear()===curYear);
   // 24.12 + 31.12 auto-deduction (0.5 each = 1 day total, if employee has any vacation days)
   const xmasDeduct = totalDays > 0 ? 1 : 0;
   const usedDays = Math.round((vacOnly.reduce((a,r)=>a+r.days,0) + xmasDeduct)*100)/100;
