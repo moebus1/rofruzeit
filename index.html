@@ -1089,7 +1089,8 @@ async function renderMyTimes(){
   const entries=fromDate?allEntries.filter(function(e){return e.date>=fromDate;}):allEntries;
   const breaks=fromDate?allBreaks.filter(function(b){return b.date>=fromDate;}):allBreaks;
 
-  // Collect individual vacation/sick days in period
+  // Collect individual vacation/sick days in period (only up to today)
+  const todayStr2=new Date().toISOString().slice(0,10);
   const vacDaysInPeriod=[];
   const sickDaysInPeriod=[];
   allVacations.forEach(function(v){
@@ -1097,6 +1098,7 @@ async function renderMyTimes(){
     const end=new Date(v.date_to);
     while(d<=end){
       const ds=d.toISOString().slice(0,10);
+      if(ds>todayStr2){ d.setDate(d.getDate()+1); continue; } // keine zukünftigen Tage
       if(!fromDate||ds>=fromDate){
         const dow=d.getDay();
         if(dow!==0&&dow!==6){
