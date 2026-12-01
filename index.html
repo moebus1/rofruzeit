@@ -3198,11 +3198,21 @@ async function applyRecurring(yr,mo){
 }
 
 // ── QR STAMP HANDLER ─────────────────────────────────────────────────────────
+// Stamp-Parameter beim Seitenaufruf sofort sichern (bevor Login ihn löscht)
+var _pendingStampToken=(function(){
+  const p=new URLSearchParams(window.location.search);
+  if(p.has('stamp')){
+    const t=p.get('stamp');
+    window.history.replaceState({},'',window.location.pathname);
+    return t;
+  }
+  return null;
+})();
+
 async function handleQRStamp(){
-  const params=new URLSearchParams(window.location.search);
-  if(!params.has('stamp')) return;
-  const stampParam=params.get('stamp');
-  window.history.replaceState({},'',window.location.pathname);
+  const stampParam=_pendingStampToken;
+  _pendingStampToken=null; // einmal verwenden
+  if(!stampParam) return;
   if(!currentUser||!currentProfile||currentProfile.role!=='employee') return;
 
   // Token-Prüfung: stamp-Parameter muss exakt mit gespeichertem Token übereinstimmen
